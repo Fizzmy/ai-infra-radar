@@ -71,77 +71,90 @@ def fetch_arxiv_papers(arxiv_cfg: dict, cutoff: datetime) -> list[dict]:
     if not arxiv_cfg.get("enabled", True):
         return []
     queries = arxiv_cfg.get("queries") or []
-    max_results = int(arxiv_cfg.get("max_results_per_query", 60))
+    max_results = int(arxiv_cfg.get("max_results_per_query", 150))
+    max_pages = max(1, int(arxiv_cfg.get("max_pages_per_query", 2)))
     papers_by_id: dict[str, dict] = {}
+    request_count = 0
 
     for idx, query in enumerate(queries):
-        if idx > 0:
-            time.sleep(3.0)  # Respect arXiv API rate limit
-        params = urlencode({
-            "search_query": query,
-            "start": 0,
-            "max_results": max_results,
-            "sortBy": "submittedDate",
-            "sortOrder": "descending",
-        })
-        url = f"{ARXIV_API}?{params}"
-        try:
-            status, _, raw = http_request(url, timeout=45)
-        except RadarError as exc:
-            print(f"提示：arXiv 查询 #{idx + 1} 失败：{exc}", file=sys.stderr)
-            continue
-        if status != 200:
-            print(f"提示：arXiv 查询 #{idx + 1} 返回 HTTP {status}", file=sys.stderr)
-            continue
+        for page in range(max_pages):
+            if request_count > 0:
+                time.sleep(3.0)  # Respect arXiv API rate limit
+            request_count += 1
+            params = urlencode({
+                "search_query": query,
+                "start": page * max_results,
+                "max_results": max_results,
+                "sortBy": "submittedDate",
+                "sortOrder": "descending",
+            })
+            url = f"{ARXIV_API}?{params}"
+            try:
+                status, _, raw = http_request(url, timeout=45)
+            except RadarError as exc:
+                print(f"提示：arXiv 查询 #{idx + 1} (第 {page + 1} 页) 失败：{exc}", file=sys.stderr)
+                break
+            if status != 200:
+                print(f"提示：arXiv 查询 #{idx + 1} (第 {page + 1} 页) 返回 HTTP {status}", file=sys.stderr)
+                break
 
-        try:
-            root = ET.fromstring(raw)
-        except ET.ParseError as exc:
-            print(f"提示：arXiv XML 解析失败：{exc}", file=sys.stderr)
-            continue
+            try:
+                root = ET.fromstring(raw)
+            except ET.ParseError as exc:
+                print(f"提示：arXiv XML 解析失败：{exc}", file=sys.stderr)
+                break
 
-        for entry in root.findall("atom:entry", ATOM_NS):
-            raw_id = entry.findtext("atom:id", "", ATOM_NS)
-            aid = canonical_arxiv_id(raw_id)
-            if not aid:
-                continue
-            published_str = entry.findtext("atom:published", "", ATOM_NS)
-            published_dt = parse_iso_dt(published_str)
-            if published_dt and published_dt < cutoff:
-                continue
+            entries = root.findall("atom:entry", ATOM_NS)
+            if not entries:
+                break
 
-            title = re.sub(r"\s+", " ", clean(entry.findtext("atom:title", "", ATOM_NS)))
-            summary = re.sub(r"\s+", " ", clean(entry.findtext("atom:summary", "", ATOM_NS)))
-            comment = re.sub(r"\s+", " ", clean(entry.findtext("arxiv:comment", "", ATOM_NS)))
-            authors = [
-                clean(a.findtext("atom:name", "", ATOM_NS))
-                for a in entry.findall("atom:author", ATOM_NS)
-                if clean(a.findtext("atom:name", "", ATOM_NS))
-            ]
-            categories = [
-                clean(c.attrib.get("term"))
-                for c in entry.findall("atom:category", ATOM_NS)
-                if clean(c.attrib.get("term"))
-            ]
-            code_url = extract_github_url(f"{comment} {summary}")
-            if aid not in papers_by_id:
-                papers_by_id[aid] = {
-                    "kind": "paper",
-                    "id": aid,
-                    "title": title,
-                    "abstract": summary,
-                    "comment": comment,
-                    "authors": authors[:8],
-                    "categories": categories[:5],
-                    "published": published_dt.strftime("%Y-%m-%d") if published_dt else "",
-                    "url": f"https://arxiv.org/abs/{aid}",
-                    "code_url": code_url,
-                    "hf_upvotes": 0,
-                    "org": "",
-                    "sources": ["arxiv"],
-                }
-            elif code_url and not papers_by_id[aid]["code_url"]:
-                papers_by_id[aid]["code_url"] = code_url
+            reached_cutoff = False
+            for entry in entries:
+                raw_id = entry.findtext("atom:id", "", ATOM_NS)
+                aid = canonical_arxiv_id(raw_id)
+                if not aid:
+                    continue
+                published_str = entry.findtext("atom:published", "", ATOM_NS)
+                published_dt = parse_iso_dt(published_str)
+                if published_dt and published_dt < cutoff:
+                    reached_cutoff = True
+                    continue
+
+                title = re.sub(r"\s+", " ", clean(entry.findtext("atom:title", "", ATOM_NS)))
+                summary = re.sub(r"\s+", " ", clean(entry.findtext("atom:summary", "", ATOM_NS)))
+                comment = re.sub(r"\s+", " ", clean(entry.findtext("arxiv:comment", "", ATOM_NS)))
+                authors = [
+                    clean(a.findtext("atom:name", "", ATOM_NS))
+                    for a in entry.findall("atom:author", ATOM_NS)
+                    if clean(a.findtext("atom:name", "", ATOM_NS))
+                ]
+                categories = [
+                    clean(c.attrib.get("term"))
+                    for c in entry.findall("atom:category", ATOM_NS)
+                    if clean(c.attrib.get("term"))
+                ]
+                code_url = extract_github_url(f"{comment} {summary}")
+                if aid not in papers_by_id:
+                    papers_by_id[aid] = {
+                        "kind": "paper",
+                        "id": aid,
+                        "title": title,
+                        "abstract": summary,
+                        "comment": comment,
+                        "authors": authors[:8],
+                        "categories": categories[:5],
+                        "published": published_dt.strftime("%Y-%m-%d") if published_dt else "",
+                        "url": f"https://arxiv.org/abs/{aid}",
+                        "code_url": code_url,
+                        "hf_upvotes": 0,
+                        "org": "",
+                        "sources": ["arxiv"],
+                    }
+                elif code_url and not papers_by_id[aid]["code_url"]:
+                    papers_by_id[aid]["code_url"] = code_url
+
+            if reached_cutoff or len(entries) < max_results:
+                break
 
     return list(papers_by_id.values())
 
@@ -149,11 +162,18 @@ def fetch_arxiv_papers(arxiv_cfg: dict, cutoff: datetime) -> list[dict]:
 def fetch_hf_daily_papers(hf_cfg: dict, target_day: date) -> list[dict]:
     if not hf_cfg.get("enabled", True):
         return []
-    lookback = max(1, int(hf_cfg.get("lookback_days", 2)))
+    lookback = max(1, int(hf_cfg.get("lookback_days", 21)))
     papers_by_id: dict[str, dict] = {}
+    fetched_days = 0
 
     for offset in range(lookback):
         d = target_day - timedelta(days=offset)
+        # HF Daily Papers only publishes on weekdays; skip historical weekend dates to save requests.
+        if offset > 0 and d.weekday() >= 5:
+            continue
+        if fetched_days > 0:
+            time.sleep(0.15)
+        fetched_days += 1
         url = f"{HF_DAILY_API}?date={d.isoformat()}"
         try:
             status, _, raw = http_request(url, timeout=20)
@@ -377,7 +397,11 @@ def _keyword_matches(text_lower: str, keywords: list[str]) -> list[str]:
     return hits
 
 
-def score_paper_rule(paper: dict, scoring_cfg: dict) -> tuple[float, list[str]]:
+def score_paper_rule(
+    paper: dict,
+    scoring_cfg: dict,
+    target_day: Optional[date] = None,
+) -> tuple[float, list[str]]:
     blob = " ".join([
         paper.get("title", ""),
         paper.get("abstract", ""),
@@ -407,6 +431,19 @@ def score_paper_rule(paper: dict, scoring_cfg: dict) -> tuple[float, list[str]]:
     cats = set(paper.get("categories", []))
     if cats & {"cs.DC", "cs.AR", "cs.PF"}:
         score += 2.5
+
+    # Gentle recency bonus when scanning multi-week windows so breaking papers surface first,
+    # while strong unseen papers from the past 1-3 weeks still outrank weaker new papers.
+    if target_day is not None and score > 0 and paper.get("published"):
+        try:
+            pub_date = date.fromisoformat(str(paper["published"])[:10])
+            age_days = (target_day - pub_date).days
+            if 0 <= age_days <= 3:
+                score += 2.0
+            elif 4 <= age_days <= 7:
+                score += 1.0
+        except ValueError:
+            pass
 
     matched = list(dict.fromkeys(title_high_hits + high_hits + org_hits))[:6]
     return round(score, 2), matched
@@ -511,6 +548,7 @@ def rerank_with_llm(
             {
                 "id": p["id"],
                 "title": p["title"],
+                "published": p.get("published", ""),
                 "categories": p.get("categories", []),
                 "org": p.get("org", ""),
                 "has_code": bool(p.get("code_url")),
@@ -655,6 +693,9 @@ def render_radar_messages(
                 badges.append(f"{p['llm_score']}分")
             if p.get("tag"):
                 badges.append(p["tag"])
+            pub = clean(p.get("published"))
+            if len(pub) >= 10:
+                badges.append(pub[5:10])
             if p.get("code_url"):
                 badges.append("有代码")
             if p.get("hf_upvotes", 0) > 0:
@@ -771,23 +812,26 @@ def run(args) -> None:
 
         seen = {} if args.ignore_seen else load_seen(data_dir)
         arxiv_cfg = profile.get("arxiv", {})
-        lookback_days = int(arxiv_cfg.get("lookback_days", 4))
+        hf_cfg = profile.get("huggingface", {})
+        lookback_days = int(arxiv_cfg.get("lookback_days", 21))
+        hf_lookback = int(hf_cfg.get("lookback_days", 21))
         cutoff = datetime.combine(today - timedelta(days=lookback_days), datetime.min.time(), tzinfo=TZ)
 
-        print(f"[{now_bj().strftime('%H:%M:%S')}] 开始采集 arXiv / HuggingFace / GitHub ...", flush=True)
+        print(f"[{now_bj().strftime('%H:%M:%S')}] 开始采集近 {lookback_days} 天 arXiv / HuggingFace / GitHub ...", flush=True)
         arxiv_papers = fetch_arxiv_papers(arxiv_cfg, cutoff=cutoff)
-        hf_papers = fetch_hf_daily_papers(profile.get("huggingface", {}), target_day=today)
+        hf_papers = fetch_hf_daily_papers(hf_cfg, target_day=today)
         all_papers = merge_papers(arxiv_papers, hf_papers)
         all_repos = fetch_github_repos(profile.get("github", {}), config=config, target_day=today)
 
         scoring_cfg = profile.get("scoring", {})
         out_cfg = profile.get("output", {})
+        dedup_keep_days = max(int(out_cfg.get("dedup_keep_days", 90)), lookback_days * 2, hf_lookback * 2)
 
         scored_papers = []
         for p in all_papers:
             if f"paper:{p['id']}" in seen:
                 continue
-            sc, matched = score_paper_rule(p, scoring_cfg)
+            sc, matched = score_paper_rule(p, scoring_cfg, target_day=today)
             if sc <= 0:
                 continue
             p["rule_score"] = sc
@@ -861,7 +905,7 @@ def run(args) -> None:
             if not args.ignore_seen:
                 for item in indexed:
                     seen[f"{item['kind']}:{item['id']}"] = today.isoformat()
-                save_seen(data_dir, seen)
+                save_seen(data_dir, seen, keep_days=dedup_keep_days)
             print(f"{today} 的 AI Infra 雷达仅完成本地导出（精选 {len(indexed)} 项）。")
             return
 
@@ -892,7 +936,7 @@ def run(args) -> None:
         if not args.ignore_seen:
             for item in indexed:
                 seen[f"{item['kind']}:{item['id']}"] = today.isoformat()
-            save_seen(data_dir, seen)
+            save_seen(data_dir, seen, keep_days=dedup_keep_days)
 
         write_private(sent_marker, now_bj().isoformat() + "\n")
         print(f"{today} 的 AI Infra 雷达已推送至 {' + '.join(sent_channels)}（精选 {len(indexed)} 项）。")

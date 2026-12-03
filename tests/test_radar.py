@@ -192,7 +192,7 @@ class TestAIInfraRadar(unittest.TestCase):
 
         feishu_msgs = radar.render_radar_messages(
             date(2026, 12, 1),
-            [{"index": 1, "kind": "paper", "id": "2511.00001", "title": "FP8 Pretraining", "url": "https://arxiv.org/abs/2511.00001", "takeaway": "优化 FP8 通信掩盖"}],
+            [{"index": 1, "kind": "paper", "id": "2511.00001", "published": "2026-11-28", "title": "FP8 Pretraining", "url": "https://arxiv.org/abs/2511.00001", "takeaway": "优化 FP8 通信掩盖"}],
             [],
             overview="聚焦低精度预训练优化。",
             stats={"raw_papers": 80, "raw_repos": 20},
@@ -200,6 +200,69 @@ class TestAIInfraRadar(unittest.TestCase):
         )
         self.assertEqual(len(feishu_msgs), 1)
         self.assertIn("FP8 Pretraining", feishu_msgs[0])
+        self.assertIn("11-28", feishu_msgs[0])
+
+    def test_multi_week_recency_bonus_and_arxiv_pagination_cutoff(self):
+        from datetime import datetime
+        from unittest.mock import patch
+
+        scoring = self.profile["scoring"]
+        base_paper = {
+            "id": "2511.10001",
+            "title": "FP8 Distributed Pre-Training with Megatron",
+            "abstract": "Optimizing communication overlap.",
+            "comment": "",
+            "org": "",
+            "authors": ["A"],
+            "categories": ["cs.DC"],
+            "code_url": "",
+            "hf_upvotes": 0,
+        }
+        fresh = {**base_paper, "published": "2026-12-01"}
+        older = {**base_paper, "published": "2026-11-18"}
+        fresh_score, _ = radar.score_paper_rule(fresh, scoring, target_day=date(2026, 12, 3))
+        older_score, _ = radar.score_paper_rule(older, scoring, target_day=date(2026, 12, 3))
+        self.assertGreater(fresh_score, older_score)
+        self.assertAlmostEqual(fresh_score - older_score, 2.0, places=2)
+
+        page1_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <id>http://arxiv.org/abs/2512.00001v1</id>
+            <published>2026-12-01T10:00:00Z</published>
+            <title>Recent Paper</title>
+            <summary>FP8 training</summary>
+          </entry>
+          <entry>
+            <id>http://arxiv.org/abs/2511.00002v1</id>
+            <published>2026-11-20T10:00:00Z</published>
+            <title>Two Week Paper</title>
+            <summary>GRPO rollout</summary>
+          </entry>
+        </feed>"""
+        page2_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <id>http://arxiv.org/abs/2510.00003v1</id>
+            <published>2026-10-01T10:00:00Z</published>
+            <title>Expired Old Paper</title>
+            <summary>Too old</summary>
+          </entry>
+        </feed>"""
+        calls = []
+
+        def fake_http(url, timeout=45):
+            calls.append(url)
+            return 200, {}, page1_xml if "start=0" in url else page2_xml
+
+        cutoff = datetime(2026, 11, 12, 0, 0, tzinfo=common.TZ)
+        with patch.object(radar, "http_request", side_effect=fake_http), patch.object(radar.time, "sleep"):
+            papers = radar.fetch_arxiv_papers(
+                {"enabled": True, "max_results_per_query": 2, "max_pages_per_query": 3, "queries": ["all:fp8"]},
+                cutoff=cutoff,
+            )
+        self.assertEqual(len(calls), 2)  # Stopped after page 2 crossed cutoff, did not fetch page 3
+        self.assertEqual([p["id"] for p in papers], ["2512.00001", "2511.00002"])
 
 
 if __name__ == "__main__":

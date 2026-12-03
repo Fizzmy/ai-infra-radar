@@ -2,17 +2,17 @@
 
 面向 **AI Infra（大模型预训练与后训练优化）** 研究者与工程师的个人每日情报系统。
 
-**零第三方 Python 依赖**（纯 Python 3.9+ 标准库即可运行），支持 **Windows / macOS / Linux / GitHub Actions**，每天自动从 **arXiv + HuggingFace Daily Papers + GitHub** 初筛上百篇论文与开源动态，经「规则画像初筛 → 90 天历史去重 → LLM 批量语义打分」只精选最硬核的 **Top 5 论文 + Top 3 开源项目**推送到**企业微信 / 飞书群机器人**；看到感兴趣的编号后，随时一条命令或给 AI Agent 发一句 `精读 #2` 即可拉取 **arXiv 官方 HTML / LaTeX 源码全文**（公式与实验表格完整保留）或浅克隆 GitHub 仓库进行深度拆解。
+**零第三方 Python 依赖**（纯 Python 3.9+ 标准库即可运行），支持 **Windows / macOS / Linux / GitHub Actions**，每天自动扫描**近 3 周（21 天，可配）**的 **arXiv + HuggingFace Daily Papers + GitHub** 候选池，经「90 天历史去重（推过不再推）→ 规则画像初筛与轻时效加权 → LLM 批量语义打分」只精选最硬核的 **Top 5 论文 + Top 3 开源项目**推送到**企业微信 / 飞书群机器人**；看到感兴趣的编号后，随时一条命令或给 AI Agent 发一句 `精读 #2` 即可拉取 **arXiv 官方 HTML / LaTeX 源码全文**（公式与实验表格完整保留）或浅克隆 GitHub 仓库进行深度拆解。
 
 ---
 
 ## 核心特性
 
 - **零外部依赖，开箱即用**：核心采集、去重、LLM 重排、企微/飞书推送、arXiv HTML/LaTeX 解析全部基于 Python 3.9+ 标准库（仅兜底无源码的老 PDF 论文时可选装 `pymupdf`）。
-- **四层去重机制，不刷屏**：
-  1. **90 天历史推送去重**（`data/seen.json`）：论文按规范化 arXiv ID（去版本号 `v1/v2`）去重，仓库按 `owner/repo` 去重，重点关注仓库官方发布按 `owner/repo@tag` 去重（同版本不重推，发新版本自动推）；
-  2. **同日跨源去重**：自动合并 arXiv 与 HuggingFace Daily Papers 抓到的同一篇论文并保留最高点赞数与代码链接；
-  3. **同日防重发标记**（`data/sent-YYYY-MM-DD`）：同一天重复触发自动跳过（需强发加 `--force`）；
+- **近 3 周滚动候选池 + 四层去重，不断档也不刷屏**：
+  1. **近 21 天滚动采集**（可在 `profile.json` 自定义 `lookback_days`，支持 arXiv 自动分页）：周末/节假日也有高分未读论文可推，前几天撞车排在 #6～#10 的硬核论文会在后续顺延补捞，不会石沉大海；
+  2. **90 天历史推送去重**（`data/seen.json`）：论文按规范化 arXiv ID（去版本号 `v1/v2`）去重，仓库按 `owner/repo` 去重，重点关注仓库官方发布按 `owner/repo@tag` 去重（同版本不重推，发新版本自动推），保留期自动保证不少于抓取窗口的 2 倍；
+  3. **同日跨源去重 & 防重发标记**（`data/sent-YYYY-MM-DD`）：自动合并 arXiv 与 HuggingFace Daily Papers 的同一篇论文，且当天重复触发自动跳过（需强发加 `--force`）；
   4. **跨平台并发文件锁**（`data/radar.lock`）：Unix `fcntl` + Windows `msvcrt`，避免重叠执行。
 - **两阶段漏斗精选 + 垃圾仓库过滤**：
   - 规则画像（[profile.json](profile.json)）内置预训练/后训练高频关键词、核心机构加权、非目标领域屏蔽及 SEO 垃圾仓库过滤；
