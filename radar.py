@@ -67,7 +67,11 @@ def parse_iso_dt(value: str) -> Optional[datetime]:
 # Data source collectors
 # ---------------------------------------------------------------------------
 
-def fetch_arxiv_papers(arxiv_cfg: dict, cutoff: datetime) -> list[dict]:
+def fetch_arxiv_papers(
+    arxiv_cfg: dict,
+    cutoff: datetime,
+    errors: Optional[list[str]] = None,
+) -> list[dict]:
     if not arxiv_cfg.get("enabled", True):
         return []
     queries = arxiv_cfg.get("queries") or []
@@ -92,10 +96,16 @@ def fetch_arxiv_papers(arxiv_cfg: dict, cutoff: datetime) -> list[dict]:
             try:
                 status, _, raw = http_request(url, timeout=45)
             except RadarError as exc:
-                print(f"提示：arXiv 查询 #{idx + 1} (第 {page + 1} 页) 失败：{exc}", file=sys.stderr)
+                msg = f"arXiv 查询 #{idx + 1} (第 {page + 1} 页) 失败：{exc}"
+                print(f"提示：{msg}", file=sys.stderr)
+                if errors is not None:
+                    errors.append(msg)
                 break
             if status != 200:
-                print(f"提示：arXiv 查询 #{idx + 1} (第 {page + 1} 页) 返回 HTTP {status}", file=sys.stderr)
+                msg = f"arXiv 查询 #{idx + 1} (第 {page + 1} 页) 返回 HTTP {status}"
+                print(f"提示：{msg}", file=sys.stderr)
+                if errors is not None:
+                    errors.append(msg)
                 break
 
             try:
@@ -159,7 +169,11 @@ def fetch_arxiv_papers(arxiv_cfg: dict, cutoff: datetime) -> list[dict]:
     return list(papers_by_id.values())
 
 
-def fetch_hf_daily_papers(hf_cfg: dict, target_day: date) -> list[dict]:
+def fetch_hf_daily_papers(
+    hf_cfg: dict,
+    target_day: date,
+    errors: Optional[list[str]] = None,
+) -> list[dict]:
     if not hf_cfg.get("enabled", True):
         return []
     lookback = max(1, int(hf_cfg.get("lookback_days", 21)))
@@ -178,7 +192,10 @@ def fetch_hf_daily_papers(hf_cfg: dict, target_day: date) -> list[dict]:
         try:
             status, _, raw = http_request(url, timeout=20)
         except RadarError as exc:
-            print(f"提示：HuggingFace Daily Papers ({d}) 不可达（已跳过）：{exc}", file=sys.stderr)
+            msg = f"HuggingFace Daily Papers ({d}) 不可达：{exc}"
+            print(f"提示：{msg}", file=sys.stderr)
+            if errors is not None:
+                errors.append(msg)
             break
         if status != 200:
             continue
@@ -248,7 +265,12 @@ def merge_papers(arxiv_papers: list[dict], hf_papers: list[dict]) -> list[dict]:
     return list(merged.values())
 
 
-def fetch_github_repos(gh_cfg: dict, config: dict, target_day: date) -> list[dict]:
+def fetch_github_repos(
+    gh_cfg: dict,
+    config: dict,
+    target_day: date,
+    errors: Optional[list[str]] = None,
+) -> list[dict]:
     if not gh_cfg.get("enabled", True):
         return []
     lookback = max(1, int(gh_cfg.get("lookback_days", 180)))
@@ -269,16 +291,23 @@ def fetch_github_repos(gh_cfg: dict, config: dict, target_day: date) -> list[dic
         headers["Authorization"] = f"Bearer {token}"
 
     repos_by_id: dict[str, dict] = {}
+    rate_limited = False
 
     # 1. Track recent official releases from watched core AI Infra repositories
     for repo in watched_repos:
         url = f"https://api.github.com/repos/{repo}/releases?per_page=2"
         try:
             status, _, raw = http_request(url, headers=headers, timeout=15)
-        except RadarError:
+        except RadarError as exc:
+            if errors is not None and not rate_limited:
+                errors.append(f"GitHub Releases ({repo}) 失败：{exc}")
             continue
         if status == 403:
-            print("提示：GitHub API 触发匿名限流，建议在 config.json 的 github.token 填入免费 PAT。", file=sys.stderr)
+            msg = "GitHub API 触发匿名限流（HTTP 403），请在 config.json 的 github.token 填入免费只读 PAT"
+            print(f"提示：{msg}", file=sys.stderr)
+            if errors is not None:
+                errors.append(msg)
+            rate_limited = True
             break
         if status != 200:
             continue
@@ -333,11 +362,20 @@ def fetch_github_repos(gh_cfg: dict, config: dict, target_day: date) -> list[dic
         try:
             status, _, raw = http_request(url, headers=headers, timeout=30)
         except RadarError as exc:
-            print(f"提示：GitHub 查询 #{idx + 1} 失败：{exc}", file=sys.stderr)
+            msg = f"GitHub 查询 #{idx + 1} 失败：{exc}"
+            print(f"提示：{msg}", file=sys.stderr)
+            if errors is not None:
+                errors.append(msg)
             continue
         if status != 200:
             err_preview = raw.decode("utf-8", errors="ignore")[:160].replace("\n", " ")
-            print(f"提示：GitHub 查询 #{idx + 1} 返回 HTTP {status}: {err_preview}", file=sys.stderr)
+            msg = f"GitHub 查询 #{idx + 1} 返回 HTTP {status}: {err_preview}"
+            print(f"提示：{msg}", file=sys.stderr)
+            if errors is not None and not (status == 403 and rate_limited):
+                errors.append(msg)
+            if status == 403:
+                rate_limited = True
+                break
             continue
         try:
             payload = json.loads(raw.decode("utf-8"))
@@ -748,6 +786,20 @@ def render_radar_messages(
 # CLI runner
 # ---------------------------------------------------------------------------
 
+def append_run_log(data_dir: Path, message: str) -> None:
+    log_path = data_dir / "radar.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    if log_path.is_file() and log_path.stat().st_size > 1024 * 1024:
+        raw = log_path.read_bytes()[-(512 * 1024) :]
+        nl = raw.find(b"\n")
+        if nl != -1:
+            raw = raw[nl + 1 :]
+        log_path.write_bytes(raw)
+    line = f"[{now_bj().isoformat(timespec='seconds')}] {message.rstrip()}\n"
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(line)
+
+
 def load_json_file(path: Path, hint: str) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -818,10 +870,19 @@ def run(args) -> None:
         cutoff = datetime.combine(today - timedelta(days=lookback_days), datetime.min.time(), tzinfo=TZ)
 
         print(f"[{now_bj().strftime('%H:%M:%S')}] 开始采集近 {lookback_days} 天 arXiv / HuggingFace / GitHub ...", flush=True)
-        arxiv_papers = fetch_arxiv_papers(arxiv_cfg, cutoff=cutoff)
-        hf_papers = fetch_hf_daily_papers(hf_cfg, target_day=today)
+        source_errors: list[str] = []
+        arxiv_papers = fetch_arxiv_papers(arxiv_cfg, cutoff=cutoff, errors=source_errors)
+        hf_papers = fetch_hf_daily_papers(hf_cfg, target_day=today, errors=source_errors)
         all_papers = merge_papers(arxiv_papers, hf_papers)
-        all_repos = fetch_github_repos(profile.get("github", {}), config=config, target_day=today)
+        all_repos = fetch_github_repos(profile.get("github", {}), config=config, target_day=today, errors=source_errors)
+
+        if not all_papers and not all_repos and source_errors:
+            err_summary = (
+                "所有数据源均采集失败，已中止本次推送（未写入已发标记，也未覆盖 latest.json）：\n- "
+                + "\n- ".join(source_errors[:6])
+            )
+            append_run_log(data_dir, f"FAIL ({today}): {' | '.join(source_errors[:4])}")
+            raise RadarError(err_summary)
 
         scoring_cfg = profile.get("scoring", {})
         out_cfg = profile.get("output", {})
@@ -939,7 +1000,9 @@ def run(args) -> None:
             save_seen(data_dir, seen, keep_days=dedup_keep_days)
 
         write_private(sent_marker, now_bj().isoformat() + "\n")
-        print(f"{today} 的 AI Infra 雷达已推送至 {' + '.join(sent_channels)}（精选 {len(indexed)} 项）。")
+        ok_msg = f"{today} 的 AI Infra 雷达已推送至 {' + '.join(sent_channels)}（精选 {len(indexed)} 项）。"
+        append_run_log(data_dir, f"OK {ok_msg}")
+        print(ok_msg)
 
 
 def main() -> int:

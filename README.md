@@ -262,6 +262,10 @@ python3 -m unittest discover -s tests -v
 
 ## 7. 常见问题（FAQ）
 
+- **Windows 云电脑报 `CERTIFICATE_VERIFY_FAILED`（HTTPS 证书校验失败）怎么办？**
+  1. 先安装 Mozilla 最新根证书包：`pip install certifi`（本脚本会自动叠加加载 `certifi` 与系统根证书库，同时保持严格 TLS 校验）；
+  2. 如果使用了带 HTTPS 解密的企业/本地代理，将代理的根证书路径配置到环境变量 `SSL_CERT_FILE`；
+  3. 核对系统时钟是否正确（时间偏差过大会导致合法证书被判为过期/尚未生效）。
 - **GitHub 开源动态经常为空？**
   匿名调用 GitHub Search / Releases API 每小时限流 60 次（云主机共享出口 IP 很容易撞限流）。在 `config.json` 的 `github.token`（或环境变量 `GITHUB_TOKEN`）中填入一个免费的只读 GitHub PAT 即可提升至 5000 次/小时。
 - **周末或节假日推送提示「今日暂无高匹配新论文」？**

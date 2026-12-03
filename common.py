@@ -150,6 +150,24 @@ def exclusive_lock(lock_path: Path) -> Iterator[None]:
                     pass
 
 
+def build_ssl_context() -> ssl.SSLContext:
+    """Create a strict TLS context using system roots plus optional SSL_CERT_FILE / certifi."""
+    ctx = ssl.create_default_context()
+    ca_file = clean(os.environ.get("SSL_CERT_FILE") or "")
+    if ca_file and Path(ca_file).is_file():
+        try:
+            ctx.load_verify_locations(cafile=ca_file)
+        except OSError:
+            pass
+    try:
+        import certifi  # type: ignore
+
+        ctx.load_verify_locations(cafile=certifi.where())
+    except (ImportError, OSError):
+        pass
+    return ctx
+
+
 def http_request(
     url: str,
     method: str = "GET",
@@ -169,7 +187,7 @@ def http_request(
         data = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
         req_headers.setdefault("Content-Type", "application/json")
     request = urllib.request.Request(url, data=data, headers=req_headers, method=method)
-    ctx = ssl.create_default_context()
+    ctx = build_ssl_context()
     try:
         with urllib.request.urlopen(request, timeout=timeout, context=ctx) as resp:
             return resp.status, dict(resp.headers), resp.read()

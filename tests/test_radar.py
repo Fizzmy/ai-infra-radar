@@ -264,6 +264,60 @@ class TestAIInfraRadar(unittest.TestCase):
         self.assertEqual(len(calls), 2)  # Stopped after page 2 crossed cutoff, did not fetch page 3
         self.assertEqual([p["id"] for p in papers], ["2512.00001", "2511.00002"])
 
+    def test_total_source_failure_fails_closed_without_empty_push(self):
+        import argparse
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg_path = tmp_path / "config.json"
+            cfg_path.write_text(json.dumps({
+                "wecom": {"webhook_url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=TEST"},
+                "llm": {"enabled": False},
+            }), encoding="utf-8")
+            profile_path = Path(__file__).resolve().parents[1] / "profile.json"
+            data_dir = tmp_path / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            prev_latest = data_dir / "latest.json"
+            prev_latest.write_text('{"date": "2026-12-02", "items": [{"index": 1}]}', encoding="utf-8")
+
+            args = argparse.Namespace(
+                config=cfg_path,
+                profile=profile_path,
+                date=date(2026, 12, 3),
+                dry_run=False,
+                force=False,
+                ignore_seen=False,
+                no_llm=True,
+                export_dir=None,
+                export_only=False,
+                test_webhook=False,
+                test_wecom=False,
+            )
+
+            def fail_all(url, **kwargs):
+                raise common.RadarError("CERTIFICATE_VERIFY_FAILED")
+
+            with (
+                patch.object(radar, "http_request", side_effect=fail_all),
+                patch.object(radar, "send_wecom") as mock_wecom,
+                patch.object(radar, "send_feishu") as mock_feishu,
+                patch.object(radar.time, "sleep"),
+                patch.object(radar, "Path", wraps=Path),
+            ):
+                # Redirect radar.py's __file__ resolution to tmp_path so data_dir uses tmp_path/data
+                fake_file = str(tmp_path / "radar.py")
+                with patch.object(radar, "__file__", fake_file):
+                    with self.assertRaises(common.RadarError) as ctx:
+                        radar.run(args)
+
+            self.assertIn("所有数据源均采集失败", str(ctx.exception))
+            mock_wecom.assert_not_called()
+            mock_feishu.assert_not_called()
+            self.assertFalse((data_dir / "sent-2026-12-03").exists())
+            self.assertEqual(json.loads(prev_latest.read_text(encoding="utf-8"))["date"], "2026-12-02")
+            self.assertTrue((data_dir / "radar.log").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
