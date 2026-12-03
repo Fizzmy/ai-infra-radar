@@ -1,0 +1,19 @@
+[project]
+name = "ai-infra-radar"
+version = "1.0.0"
+description = "Zero-dependency daily AI Infra (LLM pre-training & post-training optimization) radar for arXiv, HuggingFace Daily Papers, and GitHub, with on-demand full-text paper/repo deep reading."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+pdf = ["pymupdf>=1.24.0"]
+
+[project.urls]
+Homepage = "https://github.com/Fizzmy/ai-infra-radar"
+Repository = "https://github.com/Fizzmy/ai-infra-radar"
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"

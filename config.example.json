@@ -1,0 +1,21 @@
+{
+  "wecom": {
+    "webhook_url": "",
+    "text_format": "wechat"
+  },
+  "feishu": {
+    "webhook_url": ""
+  },
+  "llm": {
+    "enabled": true,
+    "api_base": "https://api.openai.com/v1",
+    "api_key": "",
+    "model": "gpt-4o-mini",
+    "api_style": "auto",
+    "temperature": 0.2,
+    "timeout_seconds": 60
+  },
+  "github": {
+    "token": ""
+  }
+}
